@@ -25,11 +25,31 @@ jobs:
       - run: make lint test-unit
       - run: make test-sql-all
       - run: make lint-explain
-      - name: Open an issue on failure
+      # One tracking issue per repo: a failure comments on the open "Nightly failing"
+      # issue (opening it if there is none), and a passing run closes it, along with
+      # any older per-day "Nightly failed on <date>" issues.
+      - name: Report the failure on the tracking issue
         if: failure() && vars.RELEASE_WINDOW != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue create --title "Nightly failed on $(date -u +%F)" \
-            --body "See ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            || true
+          n=$(gh issue list --state open --limit 200 --json number,title \
+                --jq '[.[] | select(.title == "Nightly failing")][0].number // empty') || true
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "Failed again on $(date -u +%F): $RUN_URL" || true
+          else
+            gh issue create --title "Nightly failing" \
+              --body "First failed on $(date -u +%F): $RUN_URL. This issue closes itself when the nightly passes." \
+              || true
+          fi
+      - name: Close the tracking issue after a pass
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for n in $(gh issue list --state open --limit 200 --json number,title \
+                       --jq '.[] | select(.title == "Nightly failing" or (.title | startswith("Nightly failed on "))) | .number'); do
+            gh issue close "$n" --reason completed --comment "Nightly passed on $(date -u +%F): $RUN_URL" || true
+          done
